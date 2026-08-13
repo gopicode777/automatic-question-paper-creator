@@ -1,0 +1,228 @@
+// AI University Question Paper Generator — Data Model
+// Dev DB: SQLite. For production swap `provider` to "postgresql" and set DATABASE_URL.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Exam {
+  id                     String   @id @default(cuid())
+
+  // Institution
+  collegeName            String
+  collegeStatus          String   // Autonomous | Affiliated | University | Other
+  location               String?
+  department             String
+
+  // Examination
+  examType               String   // Internal | Model | End Semester | University | Supplementary | Other
+  examMonth              String
+  examYear               String
+  regulation             String?
+
+  // Academic
+  degree                 String
+  programme              String
+  semester               String
+  section                String?
+  academicYear           String?
+
+  // Subject
+  subjectCode            String
+  subjectName            String
+  commonTo               String?
+
+  // Exam mechanics
+  duration               String
+  maxMarks               Int
+  paperCode              String?
+
+  allowExtendedQuestions Boolean  @default(false)
+  btlEnabled             Boolean  @default(false)
+  reuseSelectedQuestions Boolean  @default(false)
+
+  // CO distribution config
+  coDistributionMode     String?  // "marks" | "percentage"
+
+  // BTL distribution target, JSON: { "L1": 10, "L2": 30, ... }
+  btlDistributionJson    String?
+
+  // Difficulty distribution target, JSON: { "easy": 20, "medium": 60, "hard": 20 }
+  difficultyDistributionJson String?
+
+  status                 String   @default("draft") // draft | blueprinted | generated | validated | exported
+
+  modules                Module[]
+  cos                    CourseOutcome[]
+  moduleCoMaps           ModuleCO[]
+  markTypes              MarkType[]
+  sections               PaperSection[]
+  blueprintItems         BlueprintItem[]
+  questions              Question[]
+  referencePapers        ReferencePaper[]
+  templates              Template[]
+
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+}
+
+model Module {
+  id                     String   @id @default(cuid())
+  examId                 String
+  exam                   Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  moduleNumber           Int
+  moduleName             String
+  description            String?
+  topics                 String   // JSON string[]
+  priority               Int      @default(1)
+  expectedQuestionCount  Int?
+  targetMarks            Int?
+  targetPercent          Float?
+
+  moduleCoMaps           ModuleCO[]
+  questions              Question[]
+  blueprintItems         BlueprintItem[]
+}
+
+model CourseOutcome {
+  id            String   @id @default(cuid())
+  examId        String
+  exam          Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  code          String   // CO1, CO2, ...
+  description   String
+  targetMarks   Int?
+  targetPercent Float?
+
+  moduleCoMaps  ModuleCO[]
+  questions     Question[]
+  blueprintItems BlueprintItem[]
+}
+
+model ModuleCO {
+  id          String        @id @default(cuid())
+  examId      String
+  exam        Exam          @relation(fields: [examId], references: [id], onDelete: Cascade)
+  moduleId    String
+  module      Module        @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  coId        String
+  co          CourseOutcome @relation(fields: [coId], references: [id], onDelete: Cascade)
+  mappingType String        // "primary" | "secondary"
+
+  @@unique([moduleId, coId])
+}
+
+model MarkType {
+  id            String   @id @default(cuid())
+  examId        String
+  exam          Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  marks         Int
+  numQuestions  Int
+  splitPattern  String?  // JSON int[] e.g. [8,8] or [10,6]
+  allowOr       Boolean  @default(false)
+  orPatternType String?  // "(a)/(b)" | "(i)/(ii)" | "full" | "custom"
+}
+
+model PaperSection {
+  id            String   @id @default(cuid())
+  examId        String
+  exam          Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  name          String   // Part A, Part B, ...
+  order         Int
+  questionCount Int
+  marksEach     Int
+  questionType  String?  // "Short Answer" | "Long Answer" | custom
+  splitPattern  String?  // JSON int[]
+  orEnabled     Boolean  @default(false)
+  orPatternType String?
+
+  blueprintItems BlueprintItem[]
+}
+
+model BlueprintItem {
+  id             String         @id @default(cuid())
+  examId         String
+  exam           Exam           @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  sectionId      String?
+  section        PaperSection?  @relation(fields: [sectionId], references: [id])
+
+  questionNumber String         // "1", "11(a)(i)", ...
+  marks          Int
+
+  moduleId       String?
+  module         Module?        @relation(fields: [moduleId], references: [id])
+
+  coId           String?
+  co             CourseOutcome? @relation(fields: [coId], references: [id])
+
+  topic          String?
+  btl            String?        // L1..L6
+  difficulty     String?        // Easy | Medium | Hard
+  orGroup        String?        // groups alternative sub-questions, e.g. "Q11"
+
+  question       Question?
+
+  order          Int            @default(0)
+}
+
+model Question {
+  id              String         @id @default(cuid())
+  examId          String
+  exam            Exam           @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  blueprintItemId String?        @unique
+  blueprintItem   BlueprintItem? @relation(fields: [blueprintItemId], references: [id])
+
+  number          String
+  text            String
+  marks           Int
+
+  moduleId        String?
+  module          Module?        @relation(fields: [moduleId], references: [id])
+  topic           String?
+
+  coId            String?
+  co              CourseOutcome? @relation(fields: [coId], references: [id])
+
+  btl             String?
+  difficulty      String?
+  questionType    String?
+
+  coReason        String?        // optional AI explanation ("why this CO")
+  btlReason       String?        // optional AI explanation ("why this BTL")
+
+  createdAt       DateTime       @default(now())
+}
+
+model ReferencePaper {
+  id                String   @id @default(cuid())
+  examId            String
+  exam              Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  filePath          String
+  extractedText     String?
+  layoutJson        String?  // structured layout: header hierarchy, table structure, columns, numbering
+  detectedStructure String?  // JSON checklist e.g. { "partA": true, "coColumn": true, ... }
+
+  createdAt         DateTime @default(now())
+}
+
+model Template {
+  id         String   @id @default(cuid())
+  examId     String?
+  exam       Exam?    @relation(fields: [examId], references: [id])
+
+  name       String
+  layoutJson String
+
+  createdAt  DateTime @default(now())
+}
