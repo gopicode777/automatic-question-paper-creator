@@ -1,4 +1,4 @@
-import puppeteer from "puppeteer";
+import { getBrowser } from "./browser";
 
 // A4 at 96 DPI = 794 x 1123 px. We render at 2x scale for a crisp, ~150-190 DPI
 // equivalent PNG without the heavier cost of a full 300 DPI raster.
@@ -15,10 +15,7 @@ const SCALE = 2;
  * (Section 36-38 of the spec) instead of maintaining two renderers.
  */
 export async function renderHtmlToPageImages(html: string): Promise<Buffer[]> {
-  const browser = await puppeteer.launch({
-    headless: true,
-    args: ["--no-sandbox", "--disable-setuid-sandbox"],
-  });
+  const browser = await getBrowser();
   try {
     const page = await browser.newPage();
     await page.setViewport({ width: A4_WIDTH_PX, height: A4_HEIGHT_PX, deviceScaleFactor: SCALE });

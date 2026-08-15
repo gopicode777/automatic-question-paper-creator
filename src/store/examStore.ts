@@ -14,6 +14,8 @@ import type {
   ReferenceLayout,
   BTLLevel,
 } from "@/lib/types";
+import { updateSplitForQuestion } from "@/lib/blueprint";
+import { loadInstitutionDefaults } from "@/lib/settings";
 
 const emptyDetails: ExamDetails = {
   collegeName: "",
@@ -38,10 +40,24 @@ const emptyDetails: ExamDetails = {
 };
 
 function initialState(): ExamState {
+  // Prefill institution-level fields from Settings (localStorage) so a
+  // teacher doesn't retype the same college/department/etc. every time.
+  const defaults = loadInstitutionDefaults();
+  const details: ExamDetails = {
+    ...emptyDetails,
+    collegeName: defaults.collegeName || emptyDetails.collegeName,
+    collegeStatus: (defaults.collegeStatus as ExamDetails["collegeStatus"]) || emptyDetails.collegeStatus,
+    location: defaults.location || emptyDetails.location,
+    department: defaults.department || emptyDetails.department,
+    degree: defaults.degree || emptyDetails.degree,
+    programme: defaults.programme || emptyDetails.programme,
+    regulation: defaults.regulation || emptyDetails.regulation,
+  };
+
   return {
     id: uuid(),
     status: "draft",
-    details: { ...emptyDetails },
+    details,
     modules: [],
     cos: [],
     moduleCoMap: [],
@@ -100,6 +116,19 @@ interface ExamStore extends ExamState {
   setBlueprint: (blueprint: BlueprintItem[]) => void;
   updateBlueprintItem: (id: string, patch: Partial<BlueprintItem>) => void;
 
+  /** Step 9 feature: change how one long-answer question is split (e.g. 16 = 8+8 -> single 16),
+   * after generation. Removes stale question text for the old slot(s); caller is responsible
+   * for fetching fresh AI text for the returned newItemIds and calling replaceQuestions(). */
+  changeQuestionSplit: (
+    baseQuestionNumber: string,
+    branch: "a" | "b" | null,
+    newSplit: number[] | null,
+    totalMarksForThisQuestion: number
+  ) => { removedItemIds: string[]; newItemIds: string[] };
+
+  /** Swaps out questions belonging to removed blueprint slots for freshly generated ones. */
+  replaceQuestions: (removedBlueprintItemIds: string[], newQuestions: GeneratedQuestion[]) => void;
+
   setQuestions: (questions: GeneratedQuestion[]) => void;
   updateQuestion: (id: string, patch: Partial<GeneratedQuestion>) => void;
   removeQuestion: (id: string) => void;
@@ -107,6 +136,10 @@ interface ExamStore extends ExamState {
   setValidation: (v: ValidationSummary | null) => void;
 
   reset: () => void;
+  /** Replaces the entire wizard state with a previously-saved ExamState (used by
+   * "Open" on the Generated Papers page). Jumps to Step 9 so the loaded questions
+   * are immediately visible. */
+  loadExam: (exam: ExamState) => void;
 }
 
 export const useExamStore = create<ExamStore>((set, get) => ({
@@ -212,6 +245,32 @@ export const useExamStore = create<ExamStore>((set, get) => ({
   updateBlueprintItem: (id, patch) =>
     set((s) => ({ blueprint: s.blueprint.map((b) => (b.id === id ? { ...b, ...patch } : b)) })),
 
+  changeQuestionSplit: (baseQuestionNumber, branch, newSplit, totalMarksForThisQuestion) => {
+    const s = get();
+    const result = updateSplitForQuestion(
+      s.blueprint,
+      baseQuestionNumber,
+      branch,
+      newSplit,
+      totalMarksForThisQuestion
+    );
+    set({
+      blueprint: result.blueprint,
+      // Drop stale question text for the replaced slots immediately so the
+      // UI doesn't show old answers under new slot ids while regenerating.
+      questions: s.questions.filter((q) => !result.removedItemIds.includes(q.blueprintItemId || "")),
+    });
+    return { removedItemIds: result.removedItemIds, newItemIds: result.newItemIds };
+  },
+
+  replaceQuestions: (removedBlueprintItemIds, newQuestions) =>
+    set((s) => ({
+      questions: [
+        ...s.questions.filter((q) => !removedBlueprintItemIds.includes(q.blueprintItemId || "")),
+        ...newQuestions,
+      ],
+    })),
+
   setQuestions: (questions) => set({ questions, status: "generated" }),
   updateQuestion: (id, patch) =>
     set((s) => ({ questions: s.questions.map((q) => (q.id === id ? { ...q, ...patch } : q)) })),
@@ -220,6 +279,7 @@ export const useExamStore = create<ExamStore>((set, get) => ({
   setValidation: (v) => set({ validation: v, status: v?.overallOk ? "validated" : get().status }),
 
   reset: () => set({ ...initialState(), currentStep: 1 }),
+  loadExam: (exam) => set({ ...exam, currentStep: exam.questions.length > 0 ? 9 : 1 }),
 }));
 
 /** Selector helper: builds the plain ExamState snapshot (without UI-only fields) for API calls. */

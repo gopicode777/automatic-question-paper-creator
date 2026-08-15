@@ -1,0 +1,18 @@
+{
+  "functions": {
+    "src/app/api/export/pdf/route.ts": {
+      "maxDuration": 60,
+      "memory": 1536
+    },
+    "src/app/api/export/images/route.ts": {
+      "maxDuration": 60,
+      "memory": 1536
+    },
+    "src/app/api/questions/generate/route.ts": {
+      "maxDuration": 60
+    },
+    "src/app/api/reference/analyze/route.ts": {
+      "maxDuration": 60
+    }
+  }
+}

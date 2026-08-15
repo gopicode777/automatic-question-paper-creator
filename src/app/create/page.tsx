@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import Stepper from "@/components/wizard/Stepper";
 import Step1ExamDetails from "@/components/wizard/Step1ExamDetails";
 import Step2Subject from "@/components/wizard/Step2Subject";
@@ -15,6 +16,8 @@ import Step10Validate from "@/components/wizard/Step10Validate";
 import Step11Preview from "@/components/wizard/Step11Preview";
 import Step12Export from "@/components/wizard/Step12Export";
 import { useExamStore, examStateSnapshot } from "@/store/examStore";
+import { saveLocalDraft, loadLastLocalDraft } from "@/lib/localDraft";
+import { persistExamSnapshot } from "@/lib/persistExam";
 
 const STEP_COMPONENTS: Record<number, React.ComponentType> = {
   1: Step1ExamDetails,
@@ -31,11 +34,85 @@ const STEP_COMPONENTS: Record<number, React.ComponentType> = {
   12: Step12Export,
 };
 
-export default function CreateQuestionPaperPage() {
+/** Sidebar shortcuts that need more than a raw step number: they should land
+ * on the earliest step whose prerequisite data is still missing, rather than
+ * always jumping straight to the target step. Keyed by the requested step. */
+function resolveSmartStep(requestedStep: number): number {
+  const state = useExamStore.getState();
+
+  if (requestedStep === 5) {
+    // CO Mapping needs modules (Step 3) and COs (Step 4) to exist first.
+    if (state.modules.length === 0) return 3;
+    if (state.cos.length === 0) return 4;
+    return 5;
+  }
+
+  if (requestedStep === 7) {
+    // Question Blueprint needs modules, COs, the module->CO map, and marks
+    // sections in place before a blueprint means anything.
+    if (state.modules.length === 0) return 3;
+    if (state.cos.length === 0) return 4;
+    if (state.moduleCoMap.length === 0) return 5;
+    if (state.sections.length === 0) return 6;
+    return 7;
+  }
+
+  return requestedStep;
+}
+
+function CreateQuestionPaperInner() {
+  const searchParams = useSearchParams();
   const store = useExamStore();
-  const { currentStep, setStep } = store;
+  const { currentStep, setStep, loadExam, reset } = store;
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
+  const [restored, setRestored] = useState(false);
+  const dbTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Restore whatever draft was last worked on (if any) as soon as the page
+  // mounts — this is what makes a page refresh non-destructive. An explicit
+  // ?step= in the URL (from a sidebar shortcut) then overrides the restored
+  // step, since the teacher clicked that link wanting to go there now.
+  useEffect(() => {
+    const draft = loadLastLocalDraft();
+    if (draft) {
+      loadExam(draft);
+      if (typeof draft.currentStep === "number") setStep(draft.currentStep);
+    }
+
+    const stepParam = searchParams.get("step");
+    if (stepParam) {
+      const requested = Number(stepParam);
+      if (requested >= 1 && requested <= 12) {
+        setStep(resolveSmartStep(requested));
+      }
+    }
+
+    setRestored(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Continuous auto-save: every state change writes to localStorage
+  // immediately (cheap, synchronous, survives refresh instantly), and syncs
+  // to the DB after a short debounce (so Previous Papers / Generated Papers
+  // stay current without hammering the API on every keystroke).
+  useEffect(() => {
+    if (!restored) return; // don't autosave the restore itself as a "change"
+    const unsub = useExamStore.subscribe((state) => {
+      const snapshot = { ...examStateSnapshot(state as any), currentStep: state.currentStep };
+      saveLocalDraft(snapshot);
+
+      if (dbTimer.current) clearTimeout(dbTimer.current);
+      dbTimer.current = setTimeout(() => {
+        persistExamSnapshot(examStateSnapshot(useExamStore.getState() as any));
+        setSavedAt(new Date().toLocaleTimeString());
+      }, 2000);
+    });
+    return () => {
+      unsub();
+      if (dbTimer.current) clearTimeout(dbTimer.current);
+    };
+  }, [restored]);
 
   const StepComponent = STEP_COMPONENTS[currentStep];
 
@@ -43,18 +120,28 @@ export default function CreateQuestionPaperPage() {
     setSaving(true);
     try {
       const exam = examStateSnapshot(store as any);
-      await fetch("/api/exams", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(exam),
-      });
+      await persistExamSnapshot(exam);
+      saveLocalDraft({ ...exam, currentStep });
       setSavedAt(new Date().toLocaleTimeString());
-    } catch {
-      // Non-fatal for the wizard flow — surface silently, log for now.
-      console.error("Save draft failed");
     } finally {
       setSaving(false);
     }
+  }
+
+  function startNew() {
+    if (
+      !confirm(
+        "Start a new blank paper? Your current draft is already saved and can be reopened later from Previous Papers."
+      )
+    ) {
+      return;
+    }
+    reset();
+  }
+
+  if (!restored) {
+    // Avoid a flash of a blank wizard before the restore effect has run.
+    return <div className="min-h-screen" />;
   }
 
   return (
@@ -64,6 +151,9 @@ export default function CreateQuestionPaperPage() {
           <h1 className="text-xl font-bold">Create Question Paper</h1>
           <div className="flex items-center gap-3">
             {savedAt && <span className="text-xs text-slate-400">Saved at {savedAt}</span>}
+            <button className="btn-secondary" onClick={startNew}>
+              Start New Paper
+            </button>
             <button className="btn-secondary" onClick={saveDraft} disabled={saving}>
               {saving ? "Saving…" : "Save Draft"}
             </button>
@@ -96,5 +186,14 @@ export default function CreateQuestionPaperPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function CreateQuestionPaperPage() {
+  // useSearchParams requires a Suspense boundary in the App Router.
+  return (
+    <Suspense fallback={<div className="min-h-screen" />}>
+      <CreateQuestionPaperInner />
+    </Suspense>
   );
 }

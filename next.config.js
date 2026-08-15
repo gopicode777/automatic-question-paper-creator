@@ -1,7 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   experimental: {
-    serverComponentsExternalPackages: ["puppeteer", "pdf-parse"],
+    serverComponentsExternalPackages: ["puppeteer-core", "@sparticuz/chromium", "pdf-parse"],
   },
 };
 

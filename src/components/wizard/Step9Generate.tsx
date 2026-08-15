@@ -2,16 +2,20 @@
 
 import { useState } from "react";
 import { useExamStore, examStateSnapshot } from "@/store/examStore";
+import { persistExamSnapshot } from "@/lib/persistExam";
+import SplitEditor from "./SplitEditor";
 
 export default function Step9Generate() {
   const store = useExamStore();
-  const { questions, setQuestions, setBlueprint, modules, cos, updateQuestion, removeQuestion } = store;
+  const { questions, setQuestions, setBlueprint, modules, cos, updateQuestion, removeQuestion, blueprint } = store;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [autoSaved, setAutoSaved] = useState(false);
 
   async function handleGenerate() {
     setLoading(true);
     setError(null);
+    setAutoSaved(false);
     try {
       const exam = examStateSnapshot(store as any);
       const res = await fetch("/api/questions/generate", {
@@ -23,6 +27,16 @@ export default function Step9Generate() {
       if (!res.ok) throw new Error(data.error || "Generation failed");
       setBlueprint(data.blueprint);
       setQuestions(data.questions);
+
+      // Auto-save so this paper immediately shows up under "Generated Papers"
+      // in the sidebar — no manual "Save Draft" click needed.
+      await persistExamSnapshot({
+        ...exam,
+        blueprint: data.blueprint,
+        questions: data.questions,
+        status: "generated",
+      });
+      setAutoSaved(true);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -32,6 +46,14 @@ export default function Step9Generate() {
 
   const moduleName = (id: string | null) => modules.find((m) => m.id === id)?.moduleName || "—";
   const coCode = (id: string | null) => cos.find((c) => c.id === id)?.code || "—";
+
+  // Keep display order matching the blueprint's order, even after a partial
+  // split-regeneration appended fresh questions at the end of the array.
+  const sortedQuestions = [...questions].sort((a, b) => {
+    const ai = blueprint.findIndex((bp) => bp.id === a.blueprintItemId);
+    const bi = blueprint.findIndex((bp) => bp.id === b.blueprintItemId);
+    return ai - bi;
+  });
 
   return (
     <div className="space-y-6">
@@ -43,15 +65,20 @@ export default function Step9Generate() {
             question text.
           </p>
         </div>
-        <button className="btn-primary" onClick={handleGenerate} disabled={loading}>
-          {loading ? "Generating…" : "Generate Questions"}
-        </button>
+        <div className="flex items-center gap-3">
+          {autoSaved && <span className="text-xs text-emerald-600">✓ Saved to Generated Papers</span>}
+          <button className="btn-primary" onClick={handleGenerate} disabled={loading}>
+            {loading ? "Generating…" : "Generate Questions"}
+          </button>
+        </div>
       </div>
 
       {error && <p className="text-sm text-red-600">{error}</p>}
 
+      {questions.length > 0 && <SplitEditor />}
+
       <div className="space-y-3">
-        {questions.map((q, idx) => (
+        {sortedQuestions.map((q) => (
           <div key={q.id} className="card">
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1">

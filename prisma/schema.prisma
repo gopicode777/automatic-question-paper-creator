@@ -1,12 +1,22 @@
 // AI University Question Paper Generator — Data Model
-// Dev DB: SQLite. For production swap `provider` to "postgresql" and set DATABASE_URL.
+//
+// Uses Postgres. Required for Vercel deployment: Vercel's serverless
+// functions have an ephemeral, read-only-ish filesystem, so a local SQLite
+// file (dev.db) does NOT persist between requests there — every request
+// could see an empty/different database. Use a hosted Postgres instead,
+// e.g. Neon (neon.tech) or Supabase, both have a free tier and give you a
+// DATABASE_URL to paste into .env / Vercel's environment variables.
+//
+// For local development without internet, you can still run a local
+// Postgres via Docker: `docker run -e POSTGRES_PASSWORD=dev -p 5432:5432 postgres`
+// then DATABASE_URL="postgresql://postgres:dev@localhost:5432/postgres"
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -56,6 +66,14 @@ model Exam {
   difficultyDistributionJson String?
 
   status                 String   @default("draft") // draft | blueprinted | generated | validated | exported
+
+  // Full wizard state snapshot (ExamState from src/lib/types.ts), stored as JSON.
+  // This is what powers "Generated Papers" / "Previous Papers" listing and
+  // reopening a paper later, without needing full relational normalization
+  // of modules/COs/blueprint/questions into their own rows yet (see README
+  // TODO #5). questionCount is denormalized here purely for fast list display.
+  snapshotJson           String?
+  questionCount          Int?     @default(0)
 
   modules                Module[]
   cos                    CourseOutcome[]

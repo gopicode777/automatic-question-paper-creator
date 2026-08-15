@@ -1,4 +1,5 @@
 import Link from "next/link";
+import ContinueDraftCard from "@/components/ContinueDraftCard";
 
 const NAV = [
   { label: "Dashboard", href: "/", active: true },
@@ -45,6 +46,8 @@ export default function DashboardPage() {
           Build a university-standard, CO-mapped question paper from a syllabus, your CO/marks
           configuration, and an optional reference paper for formatting.
         </p>
+
+        <ContinueDraftCard />
 
         <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-3">
           <div className="card">

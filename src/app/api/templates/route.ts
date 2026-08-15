@@ -23,3 +23,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: err.message || "Save failed" }, { status: 500 });
   }
 }
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get("id");
+    if (!id) return NextResponse.json({ error: "Missing `id` query param" }, { status: 400 });
+
+    await prisma.template.delete({ where: { id } });
+    return NextResponse.json({ ok: true, deletedId: id });
+  } catch (err: any) {
+    console.error("templates DELETE error:", err);
+    return NextResponse.json({ error: err.message || "Delete failed" }, { status: 500 });
+  }
+}
