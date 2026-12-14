@@ -5,14 +5,10 @@
  * - Local dev / traditional server (Railway, Render, your own machine):
  *   uses the full `puppeteer` package, which bundles its own Chromium.
  *
- * - Vercel (or any serverless function environment): the bundled Chromium
- *   is far too large for a serverless deployment bundle and the wrong
- *   binary for Vercel's runtime anyway. Instead we use `puppeteer-core`
- *   (no bundled browser) + `@sparticuz/chromium` (a Chromium build made
- *   specifically to run inside AWS Lambda / Vercel functions).
+ * - Vercel (or any serverless function environment): uses `puppeteer-core`
+ *   + `@sparticuz/chromium` (a Chromium build made for AWS Lambda / Vercel).
  *
- * Detection: Vercel sets the `VERCEL` env var automatically at build and
- * runtime, so no manual configuration is needed to pick the right path.
+ * Detection: Vercel sets the `VERCEL` env var automatically.
  */
 
 import type { Browser } from "puppeteer-core";
@@ -23,9 +19,9 @@ async function launchServerless(): Promise<Browser> {
 
   return puppeteerCore.launch({
     args: chromium.args,
-    defaultViewport: chromium.defaultViewport,
+    defaultViewport: { width: 1920, height: 1080 },
     executablePath: await chromium.executablePath(),
-    headless: true,
+    headless: "shell",
   });
 }
 
@@ -35,9 +31,8 @@ async function launchLocal(): Promise<Browser> {
     headless: true,
     args: ["--no-sandbox", "--disable-setuid-sandbox"],
   });
-  // puppeteer's Browser type is structurally compatible with puppeteer-core's
-  // (puppeteer re-exports puppeteer-core under the hood); this cast just
-  // reconciles the two packages' separately-declared nominal types.
+  // puppeteer's Browser type is structurally compatible with puppeteer-core's;
+  // this cast just reconciles the two packages' separately-declared types.
   return browser as unknown as Browser;
 }
 
