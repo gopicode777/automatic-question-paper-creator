@@ -1,24 +1,24 @@
 /**
- * AI client — currently wired to Groq (groq.com), the fast-inference host for
- * open models like Llama. NOT the same company as xAI's "Grok" — easy mix-up,
- * different service. Groq's API is OpenAI-compatible at /openai/v1/chat/completions.
+ * AI client — wired to Groq (groq.com), NOT xAI's "Grok".
+ * OpenAI-compatible endpoint: /openai/v1/chat/completions
  *
- * Function names (grokJson, grokText, GROK_MODEL, etc.) and env var names
- * (GROK_API_KEY, GROK_MODEL, GROK_VISION_MODEL) are kept as-is throughout the
- * app so nothing else needs to change if you later swap back to actual xAI
- * Grok — only the URL and default model names below would need to change.
+ * Names (grokJson, GROK_MODEL, GROK_API_KEY...) are kept so the rest of the
+ * app needs no changes. Get a key from https://console.groq.com/keys
  *
- * Get a key from https://console.groq.com/keys (keys look like "gsk_...").
+ * NOTE: Groq retires models often. If you see "model not found / decommissioned",
+ * pick a current model from https://console.groq.com/docs/models and set
+ * GROK_MODEL / GROK_VISION_MODEL in your env (no code change needed).
  */
 
 const GROK_API_URL = "https://api.groq.com/openai/v1/chat/completions";
 
-// llama-3.3-70b-versatile: strong general-purpose text model, supports JSON mode.
-export const GROK_MODEL = process.env.GROK_MODEL || "llama-3.3-70b-versatile";
+// Text model (supports JSON mode)
+export const GROK_MODEL = process.env.GROK_MODEL || "openai/gpt-oss-120b";
+const GROK_TEXT_FALLBACK = process.env.GROK_MODEL_FALLBACK || "openai/gpt-oss-20b";
 
-// llama-4-scout: Groq's current vision-capable model (for syllabus/reference image analysis).
-export const GROK_VISION_MODEL =
-  process.env.GROK_VISION_MODEL || "meta-llama/llama-4-scout-17b-16e-instruct";
+// Vision model (image input: syllabus OCR, reference-paper analysis)
+export const GROK_VISION_MODEL = process.env.GROK_VISION_MODEL || "qwen/qwen3.8-27b";
+const GROK_VISION_FALLBACK = process.env.GROK_VISION_MODEL_FALLBACK || "qwen/qwen3.6-27b";
 
 export type GrokRole = "system" | "user" | "assistant";
 
@@ -34,24 +34,36 @@ interface CallOpts {
   maxTokens?: number;
 }
 
-async function callGrok(messages: GrokMessage[], opts: CallOpts = {}): Promise<string> {
-  const apiKey = process.env.GROK_API_KEY;
-  if (!apiKey) {
-    throw new Error(
-      "GROK_API_KEY is not set. Add it to your .env file (see .env.example). " +
-        "Get a key from https://console.groq.com/keys"
-    );
-  }
+function hasImage(messages: GrokMessage[]): boolean {
+  return messages.some(
+    (m) =>
+      Array.isArray(m.content) &&
+      m.content.some((p) => (p as { type?: string }).type === "image_url")
+  );
+}
+
+async function requestGroq(
+  apiKey: string,
+  model: string,
+  messages: GrokMessage[],
+  opts: CallOpts
+): Promise<Response> {
+  const isGptOss = model.startsWith("openai/gpt-oss");
 
   const body: Record<string, unknown> = {
-    model: opts.model || GROK_MODEL,
+    model,
     messages,
     temperature: opts.temperature ?? 0.4,
   };
-  if (opts.maxTokens) body.max_tokens = opts.maxTokens;
-  if (opts.jsonMode) body.response_format = { type: "json_object" };
 
-  const res = await fetch(GROK_API_URL, {
+  if (opts.maxTokens) {
+    // Reasoning models spend part of max_tokens on "thinking", so add headroom.
+    body.max_tokens = Math.min(opts.maxTokens + 1500, 8000);
+  }
+  if (opts.jsonMode) body.response_format = { type: "json_object" };
+  if (isGptOss) body.reasoning_effort = "low"; // faster + cheaper
+
+  return fetch(GROK_API_URL, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -59,21 +71,50 @@ async function callGrok(messages: GrokMessage[], opts: CallOpts = {}): Promise<s
     },
     body: JSON.stringify(body),
   });
+}
+
+async function callGrok(messages: GrokMessage[], opts: CallOpts = {}): Promise<string> {
+  const apiKey = process.env.GROK_API_KEY;
+  if (!apiKey) {
+    throw new Error(
+      "GROK_API_KEY is not set. Add it to your .env / Vercel env vars. " +
+        "Get a key from https://console.groq.com/keys"
+    );
+  }
+
+  const vision = hasImage(messages);
+  const primary = opts.model || (vision ? GROK_VISION_MODEL : GROK_MODEL);
+  const fallback = vision ? GROK_VISION_FALLBACK : GROK_TEXT_FALLBACK;
+
+  let res = await requestGroq(apiKey, primary, messages, opts);
+
+  // Model retired / rate-limited / temporarily down -> try the fallback model once.
+  if (!res.ok && [400, 404, 429, 500, 503].includes(res.status) && fallback !== primary) {
+    console.error(`[groq] ${primary} failed (${res.status}), retrying with ${fallback}`);
+    res = await requestGroq(apiKey, fallback, messages, opts);
+  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
-    throw new Error(`Grok API error (${res.status}): ${errText}`);
+    let msg = errText;
+    try {
+      msg = JSON.parse(errText)?.error?.message || errText;
+    } catch {}
+    throw new Error(`Groq API error (${res.status}): ${msg}`);
   }
 
   const data = await res.json();
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== "string") {
-    throw new Error("Grok API returned an unexpected response shape");
+  let content = data?.choices?.[0]?.message?.content;
+  if (typeof content !== "string" || !content.trim()) {
+    throw new Error("Groq API returned an empty or unexpected response");
   }
+
+  // Some reasoning models (e.g. Qwen) may include <think>...</think> blocks.
+  content = content.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   return content;
 }
 
-/** Call Grok expecting a structured JSON reply. */
+/** Call Groq expecting a structured JSON reply. */
 export async function grokJson<T = unknown>(
   messages: GrokMessage[],
   opts: Omit<CallOpts, "jsonMode"> = {}
@@ -82,13 +123,12 @@ export async function grokJson<T = unknown>(
   try {
     return JSON.parse(raw) as T;
   } catch {
-    // Some models occasionally wrap JSON in code fences despite json_object mode.
     const cleaned = raw.replace(/```json/gi, "").replace(/```/g, "").trim();
     return JSON.parse(cleaned) as T;
   }
 }
 
-/** Call Grok expecting free-form text. */
+/** Call Groq expecting free-form text. */
 export async function grokText(messages: GrokMessage[], opts: CallOpts = {}): Promise<string> {
   return callGrok(messages, opts);
 }
