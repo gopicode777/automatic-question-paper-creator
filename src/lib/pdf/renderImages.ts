@@ -19,7 +19,7 @@ export async function renderHtmlToPageImages(html: string): Promise<Buffer[]> {
   try {
     const page = await browser.newPage();
     await page.setViewport({ width: A4_WIDTH_PX, height: A4_HEIGHT_PX, deviceScaleFactor: SCALE });
-    await page.setContent(html, { waitUntil: "networkidle0" });
+    await page.setContent(html, { waitUntil: "load" });
 
     const totalHeight = await page.evaluate(() => document.body.scrollHeight);
     const pageCount = Math.max(1, Math.ceil(totalHeight / A4_HEIGHT_PX));
